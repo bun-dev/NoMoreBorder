@@ -532,7 +532,7 @@ def create_custom_icon():
     draw.rectangle([48, 16, 64, 48], fill=(0, 98, 177, 255))
     return image
 
-def minimize_to_tray(event=None):
+def minimize_to_tray(event=None, notify=True):
     global tray_icon
     panel.withdraw()
     if tray_icon is None:
@@ -542,8 +542,9 @@ def minimize_to_tray(event=None):
         )
         tray_icon = Icon("NoMoreBorder", create_custom_icon(), "NoMoreBorder", menu)
 
-        toast("NoMoreBorder is still running",
-                            "The app is now minimized to the system tray.")
+        if notify:
+            toast("NoMoreBorder is still running",
+                                "The app is now minimized to the system tray.")
 
         threading.Thread(target=tray_icon.run, daemon=True).start()
 
@@ -574,8 +575,10 @@ panel.resizable(False, False)
 panel.grid_columnconfigure(0, weight=1)
 panel.title('NoMoreBorder')
 
-if current_settings["start_with_windows"] == True:
-    minimize_to_tray()
+# --tray: start quietly in the tray (used by an elevated logon task)
+start_in_tray = "--tray" in sys.argv[1:]
+if current_settings["start_with_windows"] == True or start_in_tray:
+    minimize_to_tray(notify=not start_in_tray)
 
 label = ctk.CTkLabel(panel, text="Display Resolution is " + str(monitors[selected_monitor].width) + 'x' + str(monitors[selected_monitor].height), font=("Helvetica", 20))
 label.grid(row=0, column=0, pady=(20, 10), columnspan=2)
