@@ -16,6 +16,7 @@ from threading import Thread
 from win11toast import toast
 from screeninfo import get_monitors
 from ctypes import wintypes, windll
+import titlebar
 
 def get_documents_folder():
     CSIDL_PERSONAL = 5
@@ -30,7 +31,7 @@ SETTINGS_FILE_PATH = os.path.join(DOCUMENTS_FOLDER, "settings.json")
 user32 = ctypes.windll.user32
 screen_width = user32.GetSystemMetrics(0)
 screen_height = user32.GetSystemMetrics(1)
-Geometry = "400x390+" + str(int(screen_width/2) - 200) + '+' + str(int(screen_height/2) - 200)
+Geometry = "400x425+" + str(int(screen_width/2) - 200) + '+' + str(int(screen_height/2) - 213)
 windowList = []
 display_to_title = {}
 saveList = {}
@@ -239,16 +240,8 @@ def combo_answer(choice):
     # Get the actual identifier (exe path or window title) from the display mapping
     selected_app = display_to_title.get(choice, choice)
 
-    if choice in saveList:
-        custom_x_offset.set(saveList[choice]["x_offset"])
-        custom_y_offset.set(saveList[choice]["y_offset"])
-        custom_width.set(saveList[choice]["width"])
-        custom_height.set(saveList[choice]["height"])
-    else:
-        custom_x_offset.set("0")
-        custom_y_offset.set("0")
-        custom_width.set(str(monitors[selected_monitor].width))
-        custom_height.set(str(monitors[selected_monitor].height))
+    # saveList is keyed by the identifier, not the dropdown's display text
+    load_app_fields(selected_app)
 
 def browse_exe_file():
     global selected_app, display_to_title
@@ -274,16 +267,7 @@ def browse_exe_file():
         # Set the dropdown to show the selected exe
         window_list_dropdown.set(display_text)
 
-        if file_path not in saveList:
-            custom_x_offset.set("0")
-            custom_y_offset.set("0")
-            custom_width.set(str(monitors[selected_monitor].width))
-            custom_height.set(str(monitors[selected_monitor].height))
-        else:
-            custom_x_offset.set(saveList[file_path]["x_offset"])
-            custom_y_offset.set(saveList[file_path]["y_offset"])
-            custom_width.set(saveList[file_path]["width"])
-            custom_height.set(saveList[file_path]["height"])
+        load_app_fields(file_path)
 
 def combo_answer_display(choice):
     global selected_monitor
@@ -378,6 +362,15 @@ def make_borderless(app_name=None, write_needed=True):
             left, top, right, bottom = win32gui.GetWindowRect(hwnd)
             pre_win_height = bottom - top
             pre_win_width = right - left
+            keep_title_bar = keep_title_bar_var.get() == 1
+        else:
+            keep_title_bar = saveList[app_name].get("keep_title_bar", False)
+
+        if keep_title_bar:
+            apply_with_title_bar(hwnd, app_name, write_needed)
+            if write_needed:
+                save_app_entry(app_name, pre_win_width, pre_win_height, keep_title_bar=True)
+            return
 
         # Try enhanced borderless first for better compatibility
         if not make_borderless_enhanced(hwnd):
@@ -399,15 +392,7 @@ def make_borderless(app_name=None, write_needed=True):
         win32gui.SetWindowPos(hwnd, None, location_x, location_y, target_resolution[0], target_resolution[1], win32con.SWP_NOZORDER | win32con.SWP_FRAMECHANGED)
 
         if write_needed:
-            saveList[app_name] = {}
-            saveList[app_name]["monitor"] = selected_monitor
-            saveList[app_name]["x_offset"] = custom_x_offset.get()
-            saveList[app_name]["y_offset"] = custom_y_offset.get()
-            saveList[app_name]["width"] = custom_width.get()
-            saveList[app_name]["height"] = custom_height.get()
-            saveList[app_name]["pre_win_height"] = pre_win_height
-            saveList[app_name]["pre_win_width"] = pre_win_width
-            update_apps(saveList)
+            save_app_entry(app_name, pre_win_width, pre_win_height, keep_title_bar=False)
         else:
             # saveList[app_name]["monitor"] = selected_monitor
             # saveList[app_name]["x_offset"] = custom_x_offset.get()
@@ -420,6 +405,58 @@ def make_borderless(app_name=None, write_needed=True):
         if e.winerror == 1400:
             print(e)
             pass
+
+def save_app_entry(app_name, pre_win_width, pre_win_height, keep_title_bar):
+    saveList[app_name] = {}
+    saveList[app_name]["monitor"] = selected_monitor
+    saveList[app_name]["x_offset"] = custom_x_offset.get()
+    saveList[app_name]["y_offset"] = custom_y_offset.get()
+    saveList[app_name]["width"] = custom_width.get()
+    saveList[app_name]["height"] = custom_height.get()
+    saveList[app_name]["pre_win_height"] = pre_win_height
+    saveList[app_name]["pre_win_width"] = pre_win_width
+    saveList[app_name]["keep_title_bar"] = keep_title_bar
+    update_apps(saveList)
+
+def apply_with_title_bar(hwnd, app_name, write_needed):
+    """Keep-title-bar mode: width/height are the client area and the window stays movable."""
+    if write_needed:
+        monitor = monitors[selected_monitor]
+        x = monitor.x + int(custom_x_offset.get())
+        y = monitor.y + int(custom_y_offset.get())
+        titlebar.apply_titled(hwnd, x, y, int(custom_width.get()), int(custom_height.get()))
+        return
+
+    # Periodic re-apply: hold the size, but follow the window if the user moved it.
+    entry = saveList[app_name]
+    monitor = monitors.get(entry["monitor"]) or monitors[selected_monitor]
+    last_pos = (monitor.x + int(entry["x_offset"]), monitor.y + int(entry["y_offset"]))
+    pos = titlebar.hold_titled(hwnd, int(entry["width"]), int(entry["height"]), last_pos)
+    if pos != last_pos:
+        entry["x_offset"] = str(pos[0] - monitor.x)
+        entry["y_offset"] = str(pos[1] - monitor.y)
+        update_apps(saveList)
+
+def load_app_fields(app_key):
+    """Fill the offset/size fields and the title bar checkbox from a saved app, or defaults."""
+    if app_key in saveList:
+        entry = saveList[app_key]
+        custom_x_offset.set(entry["x_offset"])
+        custom_y_offset.set(entry["y_offset"])
+        custom_width.set(entry["width"])
+        custom_height.set(entry["height"])
+        keep = entry.get("keep_title_bar", False)
+    else:
+        custom_x_offset.set("0")
+        custom_y_offset.set("0")
+        custom_width.set(str(monitors[selected_monitor].width))
+        custom_height.set(str(monitors[selected_monitor].height))
+        keep = False
+    keep_title_bar_var.set(1 if keep else 0)
+    update_apply_button_text()
+
+def update_apply_button_text():
+    submit_button.configure(text="Apply with Title Bar" if keep_title_bar_var.get() == 1 else "Make it Borderless")
 
 def restore_window():
     global selected_app, windowList, saveList
@@ -583,6 +620,11 @@ ctk.CTkEntry(custom_res_frame, textvariable=custom_width, width=50).grid(row=1, 
 
 ctk.CTkLabel(custom_res_frame, text="Height:", anchor="w").grid(row=1, column=2, padx=5)
 ctk.CTkEntry(custom_res_frame, textvariable=custom_height, width=50).grid(row=1, column=3, padx=5)
+
+# Keep the title bar so the window can be moved; width/height then mean the client area
+keep_title_bar_var = ctk.IntVar(value=0)
+ctk.CTkCheckBox(custom_res_frame, text="Keep title bar (movable, size = game area)", variable=keep_title_bar_var,
+                command=lambda: update_apply_button_text()).grid(row=2, column=0, columnspan=4, padx=5, pady=(10, 0))
 
 buttons_frame = ctk.CTkFrame(panel, fg_color="transparent")
 buttons_frame.grid(pady=5)
